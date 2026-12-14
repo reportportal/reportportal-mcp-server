@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -141,8 +140,13 @@ func NewLaunchResources(
 // fetchAndCacheImportPlugins calls GET /api/v1/plugin, filters entries whose groupType
 // is "IMPORT", and stores their metadata in the local cache.
 func (lr *LaunchResources) fetchAndCacheImportPlugins(ctx context.Context) error {
-	plugins, _, err := lr.client.PluginAPI.GetPlugins(ctx).Execute()
-	if err != nil {
+	var plugins []struct {
+		Name      *string        `json:"name"`
+		GroupType *string        `json:"groupType"`
+		Details   map[string]any `json:"details"`
+	}
+	_, response, err := lr.client.PluginAPI.GetPlugins(ctx).Execute()
+	if err := utils.DecodeAPIResponse(response, err, &plugins); err != nil {
 		return fmt.Errorf("get plugins: %w", err)
 	}
 	var infos []importPluginInfo
@@ -152,7 +156,7 @@ func (lr *LaunchResources) fetchAndCacheImportPlugins(ctx context.Context) error
 				Name:             *p.Name,
 				MaxFileSizeBytes: importMaxFileSizeBytes,
 			}
-			details := p.GetDetails()
+			details := p.Details
 			if mimes, ok := details["acceptFileMimeTypes"]; ok {
 				info.MimeTypes = utils.ParseAcceptFileMimeTypes(mimes)
 			}
@@ -302,15 +306,7 @@ func (lr *LaunchResources) toolGetLaunches() (*mcp.Tool, utils.ToolHandler[GetLa
 				}
 
 				_, response, err := apiRequest.Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-
-				return utils.ReadResponseBody(response)
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }
@@ -360,15 +356,7 @@ func (lr *LaunchResources) toolRunQualityGate() (*mcp.Tool, utils.ToolHandler[La
 						"launchId": args.LaunchID,
 					}).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-
-				return utils.ReadResponseBody(response)
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }
@@ -431,22 +419,17 @@ func (lr *LaunchResources) toolGetLastLaunchByName() (*mcp.Tool, utils.ToolHandl
 					utils.DefaultSortingForLaunches,
 				)
 
-				launches, _, err := apiRequest.Execute()
+				_, response, err := apiRequest.Execute()
+				launch, found, err := utils.FirstPageElement(response, err)
 				if err != nil {
 					return nil, nil, err
 				}
-
-				if len(launches.Content) < 1 {
+				if !found {
 					return nil, nil, fmt.Errorf("no launches found")
 				}
 
-				r, err := json.Marshal(launches.Content[0])
-				if err != nil {
-					return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
-				}
-
 				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: string(r)}},
+					Content: []mcp.Content{&mcp.TextContent{Text: string(launch)}},
 				}, nil, nil
 			},
 		)
@@ -486,24 +469,9 @@ func (lr *LaunchResources) toolGetLaunchById() (*mcp.Tool, utils.ToolHandler[Lau
 					return nil, nil, fmt.Errorf("launch_id is required")
 				}
 
-				launch, response, err := lr.client.LaunchAPI.GetLaunch(ctx, strconv.FormatUint(uint64(args.LaunchID), 10), project).
+				_, response, err := lr.client.LaunchAPI.GetLaunch(ctx, strconv.FormatUint(uint64(args.LaunchID), 10), project).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-
-				r, err := json.Marshal(launch)
-				if err != nil {
-					return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
-				}
-
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: string(r)}},
-				}, nil, nil
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }
@@ -541,10 +509,10 @@ func (lr *LaunchResources) toolDeleteLaunch() (*mcp.Tool, utils.ToolHandler[Laun
 					return nil, nil, fmt.Errorf("launch_id is required")
 				}
 
-				_, _, err = lr.client.LaunchAPI.DeleteLaunch(ctx, int64(args.LaunchID), project).
+				_, response, err := lr.client.LaunchAPI.DeleteLaunch(ctx, int64(args.LaunchID), project).
 					Execute()
-				if err != nil {
-					return nil, nil, err
+				if err = utils.TolerateModelMismatch(response, err); err != nil {
+					return nil, nil, utils.APIError(err, response)
 				}
 
 				return &mcp.CallToolResult{
@@ -637,7 +605,7 @@ func (lr *LaunchResources) toolRunAutoAnalysis() (*mcp.Tool, utils.ToolHandler[R
 					analyzerItemModes = []string{"to_investigate"}
 				}
 
-				rs, response, err := lr.client.LaunchAPI.
+				_, response, err := lr.client.LaunchAPI.
 					StartLaunchAnalyzer(ctx, project).
 					ComEpamReportportalBaseModelLaunchAnalyzeLaunchRQ(openapi.ComEpamReportportalBaseModelLaunchAnalyzeLaunchRQ{
 						LaunchId:         int64(args.LaunchID),
@@ -646,17 +614,7 @@ func (lr *LaunchResources) toolRunAutoAnalysis() (*mcp.Tool, utils.ToolHandler[R
 						AnalyzeItemsMode: analyzerItemModes,
 					}).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: rs.GetMessage()}},
-				}, nil, nil
+				return utils.ReadAPIMessage(response, err)
 			},
 		)
 }
@@ -706,24 +664,14 @@ func (lr *LaunchResources) toolUniqueErrorAnalysis() (*mcp.Tool, utils.ToolHandl
 					return nil, nil, fmt.Errorf("launch_id is required")
 				}
 
-				rs, response, err := lr.client.LaunchAPI.
+				_, response, err := lr.client.LaunchAPI.
 					CreateClusters(ctx, project).
 					ComEpamReportportalBaseModelLaunchClusterCreateClustersRQ(openapi.ComEpamReportportalBaseModelLaunchClusterCreateClustersRQ{
 						LaunchId:      int64(args.LaunchID),
 						RemoveNumbers: openapi.PtrBool(args.RemoveNumbers),
 					}).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: rs.GetMessage()}},
-				}, nil, nil
+				return utils.ReadAPIMessage(response, err)
 			},
 		)
 }
@@ -835,21 +783,11 @@ func (lr *LaunchResources) toolUpdateLaunch() (*mcp.Tool, utils.ToolHandler[Upda
 					updateRQ.SetAttributes(attrs)
 				}
 
-				rs, response, err := lr.client.LaunchAPI.
+				_, response, err := lr.client.LaunchAPI.
 					UpdateLaunch(ctx, int64(args.LaunchID), project).
 					ComEpamReportportalBaseModelLaunchUpdateLaunchRQ(updateRQ).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: rs.GetMessage()}},
-				}, nil, nil
+				return utils.ReadAPIMessage(response, err)
 			},
 		)
 }
@@ -889,12 +827,8 @@ func (lr *LaunchResources) toolForceFinishLaunch() (*mcp.Tool, utils.ToolHandler
 
 				_, response, err := lr.client.LaunchAPI.ForceFinishLaunch(ctx, int64(args.LaunchID), project).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
+				if err = utils.TolerateModelMismatch(response, err); err != nil {
+					return nil, nil, utils.APIError(err, response)
 				}
 
 				return &mcp.CallToolResult{
@@ -1151,11 +1085,7 @@ func (lr *LaunchResources) toolImportLaunchFromFile() (*mcp.Tool, utils.ToolHand
 				}
 
 				if resp.StatusCode >= 300 {
-					return nil, nil, fmt.Errorf(
-						"import failed (HTTP %d): %s",
-						resp.StatusCode,
-						string(respBody),
-					)
+					return nil, nil, utils.HTTPError("import", resp.StatusCode, respBody)
 				}
 
 				return &mcp.CallToolResult{
@@ -1188,21 +1118,15 @@ func (lr *LaunchResources) resourceLaunch() (*mcp.ResourceTemplate, mcp.Resource
 		}
 
 		// Fetch the launch from ReportPortal
-		launchPage, _, err := lr.client.LaunchAPI.GetProjectLaunches(ctx, project).
+		_, response, err := lr.client.LaunchAPI.GetProjectLaunches(ctx, project).
 			FilterEqId(int32(launchId)). //nolint:gosec
 			Execute()
+		launchPayload, found, err := utils.FirstPageElement(response, err)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get launch page: %w", err)
 		}
-
-		if len(launchPage.Content) < 1 {
+		if !found {
 			return nil, fmt.Errorf("launch not found: %d", launchId)
-		}
-
-		// Marshal the launch to JSON
-		launchPayload, err := json.Marshal(launchPage.Content[0])
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 
 		// Return the resource contents

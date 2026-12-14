@@ -890,11 +890,7 @@ func UploadTMSAttachment(
 	}
 
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf(
-			"attachment upload failed (HTTP %d): %s",
-			resp.StatusCode,
-			string(respBody),
-		)
+		return nil, HTTPError("attachment upload", resp.StatusCode, respBody)
 	}
 
 	var uploaded TMSAttachmentUploadRS
@@ -1124,62 +1120,39 @@ func ResolveTestCaseAttributes(
 		key := strings.TrimSpace(attr.Key)
 
 		// 1. Look up an existing attribute matching the key.
-		page, response, err := client.TMSAttributeControllerAPI.GetAllAttributes(ctx, project).
-			FilterEqKey(key).
-			Execute()
+		attributeID, found, err := findTMSAttributeID(ctx, client, project, key)
 		if err != nil {
-			return nil, fmt.Errorf(
-				"failed to look up attribute %q: %s: %w",
-				key, ExtractResponseError(err, response), err,
-			)
-		}
-
-		var attributeID int64
-		found := false
-		for _, existing := range page.GetContent() {
-			if existing.GetKey() == key {
-				attributeID = existing.GetId()
-				found = true
-				break
-			}
+			return nil, fmt.Errorf("failed to look up attribute %q: %w", key, err)
 		}
 
 		// 2. Create the attribute when it does not exist yet.
 		if !found {
 			createRQ := openapi.NewComEpamReportportalBaseCoreTmsDtoTmsAttributeRQ()
 			createRQ.SetKey(key)
-			created, createResp, createErr := client.TMSAttributeControllerAPI.
+			_, createResp, createErr := client.TMSAttributeControllerAPI.
 				CreateAttribute(ctx, project).
 				ComEpamReportportalBaseCoreTmsDtoTmsAttributeRQ(*createRQ).
 				Execute()
-			if createErr != nil {
+			var created struct {
+				ID int64 `json:"id"`
+			}
+			if createErr = DecodeAPIResponse(createResp, createErr, &created); createErr != nil {
 				// A 409 Conflict means a concurrent caller raced through the
 				// same GET→POST window and created this attribute first. Retry
 				// the lookup to obtain the id it just created instead of
 				// surfacing a spurious duplicate error.
 				if createResp != nil && createResp.StatusCode == http.StatusConflict {
-					retryPage, _, retryErr := client.TMSAttributeControllerAPI.
-						GetAllAttributes(ctx, project).
-						FilterEqKey(key).
-						Execute()
-					if retryErr == nil {
-						for _, existing := range retryPage.GetContent() {
-							if existing.GetKey() == key {
-								attributeID = existing.GetId()
-								found = true
-								break
-							}
-						}
+					var retryErr error
+					attributeID, found, retryErr = findTMSAttributeID(ctx, client, project, key)
+					if retryErr != nil {
+						found = false
 					}
 				}
 				if !found {
-					return nil, fmt.Errorf(
-						"failed to create attribute %q: %s: %w",
-						key, ExtractResponseError(createErr, createResp), createErr,
-					)
+					return nil, fmt.Errorf("failed to create attribute %q: %w", key, createErr)
 				}
 			} else {
-				attributeID = created.GetId()
+				attributeID = created.ID
 			}
 		}
 
@@ -1190,6 +1163,32 @@ func ResolveTestCaseAttributes(
 		result = append(result, *tcAttr)
 	}
 	return result, nil
+}
+
+// findTMSAttributeID returns the id of the project TMS attribute with exactly the given key.
+func findTMSAttributeID(
+	ctx context.Context,
+	client *gorp.Client,
+	project, key string,
+) (int64, bool, error) {
+	_, response, err := client.TMSAttributeControllerAPI.GetAllAttributes(ctx, project).
+		FilterEqKey(key).
+		Execute()
+	var page struct {
+		Content []struct {
+			ID  int64  `json:"id"`
+			Key string `json:"key"`
+		} `json:"content"`
+	}
+	if err := DecodeAPIResponse(response, err, &page); err != nil {
+		return 0, false, err
+	}
+	for _, existing := range page.Content {
+		if existing.Key == key {
+			return existing.ID, true, nil
+		}
+	}
+	return 0, false, nil
 }
 
 // TestPlanAndCaseIDsProperties returns the shared "test-plan-id" / "test-case-ids"
@@ -1414,17 +1413,21 @@ func ResolveSavedFilterIDByName(
 	client *gorp.Client,
 	project, filterName string,
 ) (string, error) {
-	page, resp, err := client.UserFilterAPI.GetAllFilters(ctx, project).
+	_, resp, err := client.UserFilterAPI.GetAllFilters(ctx, project).
 		FilterEqName(filterName).
 		Execute()
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", ExtractResponseError(err, resp), err)
+	var page struct {
+		Content []struct {
+			ID int64 `json:"id"`
+		} `json:"content"`
 	}
-	content := page.GetContent()
-	if len(content) == 0 {
+	if err := DecodeAPIResponse(resp, err, &page); err != nil {
+		return "", err
+	}
+	if len(page.Content) == 0 {
 		return "", fmt.Errorf("no saved filter found with name %q", filterName)
 	}
-	return strconv.FormatInt(content[0].GetId(), 10), nil
+	return strconv.FormatInt(page.Content[0].ID, 10), nil
 }
 
 // ResolveFilterIDForProvider returns the value for the filterId query parameter when using providerType=filter.

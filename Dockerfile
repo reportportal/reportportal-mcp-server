@@ -21,9 +21,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -ldfl
 
 # Make a stage to run the app
 FROM gcr.io/distroless/base-debian12
-# Set the working directory
 WORKDIR /server
-# Copy the binary from the build stage
 COPY --from=build /build/reportportal-mcp-server .
 
 # Expose default HTTP port (can be overridden by MCP_SERVER_PORT)

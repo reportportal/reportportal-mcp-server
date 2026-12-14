@@ -288,7 +288,10 @@ Ground rules when touching this package or adding a new tool:
    a raw `net/http` request off `rpClient.GetConfig()` only if the operation
    isn't in the generated client yet — see limitation #5 in
    [ARCHITECTURE.md](ARCHITECTURE.md#6-known-limitations--gotchas)), and
-   return via `utils.ReadAPIResponse`/`utils.ReadResponseBody`.
+   return via `utils.ReadAPIResponse`/`utils.ReadResponseBody`. Don't use the
+   typed result of `Execute()`: when the handler needs specific response
+   fields, decode them with `utils.DecodeAPIResponse` into a local plain struct
+   (see limitation #6 in ARCHITECTURE.md).
 6. Register it: call `registerTool(s, r.toolYourThing)` inside the
    `Register*Tools` function for that domain (e.g. `RegisterTMSTools`,
    `RegisterLaunchTools`). Do **not** add it directly in

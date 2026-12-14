@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/reportportal/goRP/v5/pkg/openapi"
 )
 
 const (
@@ -75,31 +77,87 @@ func SetPaginationProperties(sortingParams string) map[string]*jsonschema.Schema
 	}
 }
 
-func ExtractResponseError(err error, rs *http.Response) (errText string) {
-	errText = err.Error()
-	if rs != nil && rs.Body != nil {
-		// Check if the original error indicates the body is already closed
-		if isAlreadyClosedError(err) {
-			// Don't attempt to read from an already-closed body
-			return errText + " (response body already processed)"
-		}
+// maxPlainErrorBodyLen caps a non-JSON error body that is still shown to the client.
+const maxPlainErrorBodyLen = 300
 
-		defer func() {
-			if closeErr := rs.Body.Close(); closeErr != nil {
-				// Only log close errors if it's not an already-closed body
-				if !isAlreadyClosedError(closeErr) {
-					errText = errText + " (body close error: " + closeErr.Error() + ")"
-				}
-			}
-		}()
+// apiError is a tool-facing ReportPortal API error: a short text for the MCP client
+// that still wraps the original client error for errors.Is/errors.As.
+type apiError struct {
+	text string
+	err  error
+}
 
-		if errContent, rErr := io.ReadAll(rs.Body); rErr == nil {
-			errText = errText + ": " + string(errContent)
-		} else {
-			errText = errText + " (read error: " + rErr.Error() + ")"
-		}
+func (e *apiError) Error() string { return e.text }
+func (e *apiError) Unwrap() error { return e.err }
+
+// APIError turns a failed OpenAPI client Execute() result into a short, meaningful error
+// for the MCP client: the HTTP status and the reason ReportPortal reports in the error
+// body, e.g. "404 Not Found: Launch '999' not found. Did you use correct Launch ID?".
+// Errors without an unsuccessful HTTP response (transport failures, body read errors)
+// are returned unchanged.
+func APIError(err error, response *http.Response) error {
+	if err == nil || response == nil || response.StatusCode < 300 {
+		return err
 	}
-	return errText
+	var body []byte
+	if response.Body != nil {
+		body, _ = io.ReadAll(response.Body)
+		_ = response.Body.Close()
+	}
+	return &apiError{text: HTTPErrorText(response.StatusCode, body), err: err}
+}
+
+// HTTPError builds the error for a failed raw HTTP request to ReportPortal, e.g.
+// "milestone request failed: 404 Not Found: Milestone '1' not found".
+func HTTPError(operation string, statusCode int, body []byte) error {
+	return fmt.Errorf("%s failed: %s", operation, HTTPErrorText(statusCode, body))
+}
+
+// HTTPErrorText formats an unsuccessful HTTP status and the reason from its body,
+// e.g. "403 Forbidden: You do not have enough permissions.".
+func HTTPErrorText(statusCode int, body []byte) string {
+	text := strconv.Itoa(statusCode)
+	if statusText := http.StatusText(statusCode); statusText != "" {
+		text += " " + statusText
+	}
+	if reason := ResponseErrorReason(body); reason != "" {
+		text += ": " + reason
+	}
+	return text
+}
+
+// ResponseErrorReason extracts the human-readable reason from a ReportPortal error body.
+// It supports the ReportPortal error format ({"errorCode", "message"}), the Spring error
+// format ({"error", "message"}) and the OAuth error format ({"error",
+// "error_description"}). A short non-JSON, non-HTML body is returned as is; anything
+// else yields an empty string, so callers fall back to the HTTP status alone.
+func ResponseErrorReason(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return ""
+	}
+	var rs struct {
+		Message          string `json:"message"`
+		ErrorDescription string `json:"error_description"`
+		Error            any    `json:"error"`
+	}
+	if json.Unmarshal([]byte(trimmed), &rs) == nil {
+		switch {
+		case strings.TrimSpace(rs.Message) != "":
+			return strings.TrimSpace(rs.Message)
+		case strings.TrimSpace(rs.ErrorDescription) != "":
+			return strings.TrimSpace(rs.ErrorDescription)
+		}
+		if errText, ok := rs.Error.(string); ok {
+			return strings.TrimSpace(errText)
+		}
+		return ""
+	}
+	if json.Valid([]byte(trimmed)) || strings.HasPrefix(trimmed, "<") ||
+		len(trimmed) > maxPlainErrorBodyLen {
+		return ""
+	}
+	return trimmed
 }
 
 // Helper function to parse timestamp to Unix epoch
@@ -317,21 +375,86 @@ func ReadResponseBody(response *http.Response) (*mcp.CallToolResult, any, error)
 	}, nil, nil
 }
 
-// ReadAPIResponse turns an OpenAPI client Execute() result into an MCP tool result.
+// TolerateModelMismatch drops the error the generated OpenAPI client returns when a
+// successful (2xx) response does not match its typed model, and returns any other error
+// unchanged.
 //
-// MCP tools discard the typed decoded model and only need the raw JSON body. When the
-// HTTP call succeeded (2xx) but the generated client failed to decode a polymorphic
-// oneOf (for example ComEpamReportportalBaseCoreTmsDtoTmsTestCaseRSManualScenario for
-// a minimal TEXT manual scenario), this helper still returns the raw response body
-// instead of surfacing a false client-side failure.
+// The generated models decode strictly: unknown fields and missing required fields are
+// rejected, and polymorphic oneOf values may fail to resolve. ReportPortal adds, removes
+// and renames response fields between minor and patch versions, so strict decoding breaks
+// tools against instances whose API differs from the spec goRP was generated from.
+// The response body stays readable after a decode failure, so callers must use the raw
+// body (ReadResponseBody, DecodeAPIResponse) instead of the typed result.
+func TolerateModelMismatch(response *http.Response, err error) error {
+	var apiErr *openapi.GenericOpenAPIError
+	if err != nil && response != nil && response.StatusCode >= 200 && response.StatusCode < 300 &&
+		errors.As(err, &apiErr) {
+		var path string
+		if response.Request != nil && response.Request.URL != nil {
+			path = response.Request.URL.Path
+		}
+		slog.Debug("ignoring ReportPortal response model mismatch", "path", path, "error", err)
+		return nil
+	}
+	return err
+}
+
+// ReadAPIResponse turns an OpenAPI client Execute() result into an MCP tool result
+// containing the raw response body. See TolerateModelMismatch.
 func ReadAPIResponse(response *http.Response, err error) (*mcp.CallToolResult, any, error) {
-	if err == nil {
-		return ReadResponseBody(response)
+	if err = TolerateModelMismatch(response, err); err != nil {
+		return nil, nil, APIError(err, response)
 	}
-	if response != nil && response.StatusCode > 0 && response.StatusCode < 300 {
-		return ReadResponseBody(response)
+	return ReadResponseBody(response)
+}
+
+// DecodeAPIResponse leniently decodes the raw body of an OpenAPI client Execute() result
+// into v. See TolerateModelMismatch.
+//
+// v must be a plain local type (a struct with only the needed fields, a map or
+// json.RawMessage), never a generated openapi model: those models decode strictly in
+// their UnmarshalJSON.
+func DecodeAPIResponse(response *http.Response, err error, v any) error {
+	if err = TolerateModelMismatch(response, err); err != nil {
+		return APIError(err, response)
 	}
-	return nil, nil, fmt.Errorf("%s: %w", ExtractResponseError(err, response), err)
+	rawBody, err := ReadResponseBodyRaw(response)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(rawBody, v); err != nil {
+		return fmt.Errorf("failed to decode response body: %w", err)
+	}
+	return nil
+}
+
+// ReadAPIMessage turns an OpenAPI client Execute() result for an operation that answers
+// with {"message": "..."} into an MCP tool result containing the message.
+func ReadAPIMessage(response *http.Response, err error) (*mcp.CallToolResult, any, error) {
+	var rs struct {
+		Message string `json:"message"`
+	}
+	if err := DecodeAPIResponse(response, err, &rs); err != nil {
+		return nil, nil, err
+	}
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: rs.Message}},
+	}, nil, nil
+}
+
+// FirstPageElement returns the first element of the "content" array of a paged
+// ReportPortal response as raw JSON, or false when the page is empty.
+func FirstPageElement(response *http.Response, err error) (json.RawMessage, bool, error) {
+	var page struct {
+		Content []json.RawMessage `json:"content"`
+	}
+	if err := DecodeAPIResponse(response, err, &page); err != nil {
+		return nil, false, err
+	}
+	if len(page.Content) == 0 {
+		return nil, false, nil
+	}
+	return page.Content[0], true, nil
 }
 
 // ParseReportPortalURI parses a ReportPortal URI of the form "reportportal://{part0}/{expectedSegment}/{part2}"

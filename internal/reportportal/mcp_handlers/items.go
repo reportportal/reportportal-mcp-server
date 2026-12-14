@@ -355,16 +355,7 @@ func (lr *TestItemResources) toolGetTestItemsByFilter() (*mcp.Tool, utils.ToolHa
 
 		// Execute the request
 		_, response, err := apiRequest.Execute()
-		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"%s: %w",
-				utils.ExtractResponseError(err, response),
-				err,
-			)
-		}
-
-		// Return the serialized launches as a text result
-		return utils.ReadResponseBody(response)
+		return utils.ReadAPIResponse(response, err)
 	})
 }
 
@@ -408,16 +399,7 @@ func (lr *TestItemResources) toolGetTestItemById() (*mcp.Tool, utils.ToolHandler
 		// Fetch the testItem with given ID
 		_, response, err := lr.client.TestItemAPI.GetTestItem(ctx, args.TestItemID, project).
 			Execute()
-		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"%s: %w",
-				utils.ExtractResponseError(err, response),
-				err,
-			)
-		}
-
-		// Return the serialized testItem as a text result
-		return utils.ReadResponseBody(response)
+		return utils.ReadAPIResponse(response, err)
 	})
 }
 
@@ -437,16 +419,11 @@ func (lr *TestItemResources) resourceTestItem() (*mcp.ResourceTemplate, mcp.Reso
 		}
 
 		// Fetch the test item from ReportPortal
-		testItem, _, err := lr.client.TestItemAPI.GetTestItem(ctx, testItemId, project).
+		_, response, err := lr.client.TestItemAPI.GetTestItem(ctx, testItemId, project).
 			Execute()
-		if err != nil {
+		var testItemPayload json.RawMessage
+		if err := utils.DecodeAPIResponse(response, err, &testItemPayload); err != nil {
 			return nil, fmt.Errorf("failed to get test item: %w", err)
-		}
-
-		// Marshal the test item to JSON
-		testItemPayload, err := json.Marshal(testItem)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
 
 		// Return the resource contents
@@ -512,11 +489,7 @@ func (lr *TestItemResources) toolGetTestItemAttachment() (*mcp.Tool, utils.ToolH
 		response, err := lr.client.FileStorageAPI.GetFile(ctx, attachmentId, project).
 			Execute()
 		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"%s: %w",
-				utils.ExtractResponseError(err, response),
-				err,
-			)
+			return nil, nil, utils.APIError(err, response)
 		}
 
 		// Handle response body with cleanup
@@ -691,15 +664,7 @@ func (lr *TestItemResources) toolGetTestItemLogsByFilter() (*mcp.Tool, utils.Too
 
 		// Execute the request
 		_, response, err := apiRequest.Execute()
-		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"%s: %w",
-				utils.ExtractResponseError(err, response),
-				err,
-			)
-		}
-
-		return utils.ReadResponseBody(response)
+		return utils.ReadAPIResponse(response, err)
 	})
 }
 
@@ -851,16 +816,7 @@ func (lr *TestItemResources) toolGetTestSuitesByFilter() (*mcp.Tool, utils.ToolH
 
 		// Execute the request
 		_, response, err := apiRequest.Execute()
-		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"%s: %w",
-				utils.ExtractResponseError(err, response),
-				err,
-			)
-		}
-
-		// Return the serialized test suites as a text result
-		return utils.ReadResponseBody(response)
+		return utils.ReadAPIResponse(response, err)
 	})
 }
 
@@ -895,12 +851,8 @@ func (lr *TestItemResources) toolGetProjectDefectTypes() (*mcp.Tool, utils.ToolH
 		// Fetch the project with given ID
 		_, response, err := lr.client.ProjectAPI.GetProject(ctx, project).
 			Execute()
-		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"%s: %w",
-				utils.ExtractResponseError(err, response),
-				err,
-			)
+		if err = utils.TolerateModelMismatch(response, err); err != nil {
+			return nil, nil, utils.APIError(err, response)
 		}
 
 		// Read and parse the response to extract configuration/subtypes
@@ -1025,16 +977,7 @@ func (lr *TestItemResources) toolUpdateDefectTypeForTestItems() (*mcp.Tool, util
 
 		// Execute the request
 		_, response, err := apiRequest.Execute()
-		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"%s: %w",
-				utils.ExtractResponseError(err, response),
-				err,
-			)
-		}
-
-		// Return the serialized testItem as a text result
-		return utils.ReadResponseBody(response)
+		return utils.ReadAPIResponse(response, err)
 	})
 }
 
@@ -1277,14 +1220,6 @@ func (lr *TestItemResources) toolGetTestItemsHistory() (*mcp.Tool, utils.ToolHan
 		)
 
 		_, response, err := apiRequest.Execute()
-		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"%s: %w",
-				utils.ExtractResponseError(err, response),
-				err,
-			)
-		}
-
-		return utils.ReadResponseBody(response)
+		return utils.ReadAPIResponse(response, err)
 	})
 }

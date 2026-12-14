@@ -1,6 +1,7 @@
 .idea/
 bin/
 .env
+.env.local
 .vscode/
 .temp/
 junit-report.xml
