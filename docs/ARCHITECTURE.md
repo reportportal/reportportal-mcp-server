@@ -189,13 +189,21 @@ change the underlying behavior.
    headers/middleware) instead of a generated method. When the upstream
    `goRP` client adds the missing operation, prefer migrating the handler to
    the typed client.
-6. **Polymorphic `oneOf` responses can fail client-side decoding even on a
-   successful HTTP call** (e.g. `TmsTestCaseRS.ManualScenario`, which is a
-   discriminated union of `TEXT`/`STEPS` scenario shapes). `utils.ReadAPIResponse`
-   deliberately ignores decode errors when the HTTP status is 2xx and returns
-   the **raw JSON body** instead — do not "fix" this by surfacing the decode
-   error, and do not rely on the typed decoded struct downstream of these
-   calls.
+6. **Generated response models decode strictly and can fail even on a
+   successful HTTP call.** Their `UnmarshalJSON` rejects unknown fields and
+   missing required fields, and polymorphic `oneOf` values (e.g.
+   `TmsTestCaseRS.ManualScenario`, a discriminated union of `TEXT`/`STEPS`
+   scenario shapes) may not resolve. ReportPortal adds, removes and renames
+   response fields between minor and patch versions (e.g. `entryType` in the
+   project response exists before 26.1 and is gone after), so any instance
+   whose API differs from the spec `goRP` was generated from breaks the typed
+   decode. `utils.TolerateModelMismatch` drops these decode errors for 2xx
+   responses, and `utils.ReadAPIResponse` / `utils.DecodeAPIResponse` /
+   `utils.ReadAPIMessage` / `utils.FirstPageElement` build on it to work with
+   the **raw JSON body** instead. Never use the typed result of `Execute()`;
+   decode the fields you need into a local plain struct via
+   `utils.DecodeAPIResponse` (never into a generated `openapi` model, which
+   decodes strictly too), and do not "fix" this by surfacing the decode error.
 7. **Import Launch from File has a hard upload cap.** Default 50 MiB decoded
    size, further capped by the selected plugin's advertised
    `details.maxFileSize`. Base64 payloads are measured **after** decoding.
