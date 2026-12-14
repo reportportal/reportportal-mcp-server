@@ -435,7 +435,11 @@ func TestAPIError(t *testing.T) {
 }
 
 func TestHTTPError(t *testing.T) {
-	err := HTTPError("milestone request", http.StatusForbidden, []byte(`{"message":"Access denied"}`))
+	err := HTTPError(
+		"milestone request",
+		http.StatusForbidden,
+		[]byte(`{"message":"Access denied"}`),
+	)
 	if got, want := err.Error(), "milestone request failed: 403 Forbidden: Access denied"; got != want {
 		t.Fatalf("error = %q, want %q", got, want)
 	}
@@ -457,7 +461,11 @@ func TestTolerateModelMismatch(t *testing.T) {
 			tolerated: true,
 		},
 		{name: "other error on 2xx", status: http.StatusOK, err: transportErr},
-		{name: "api error on non-2xx", status: http.StatusNotFound, err: &openapi.GenericOpenAPIError{}},
+		{
+			name:   "api error on non-2xx",
+			status: http.StatusNotFound,
+			err:    &openapi.GenericOpenAPIError{},
+		},
 	}
 
 	for _, tt := range tests {

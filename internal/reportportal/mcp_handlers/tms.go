@@ -1430,7 +1430,11 @@ func (tr *TMSResources) toolGetManualLaunches() (*mcp.Tool, utils.ToolHandler[Ge
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
 					respBody, _ := io.ReadAll(resp.Body)
-					return nil, nil, utils.HTTPError("manual launches request", resp.StatusCode, respBody)
+					return nil, nil, utils.HTTPError(
+						"manual launches request",
+						resp.StatusCode,
+						respBody,
+					)
 				}
 
 				return utils.ReadResponseBody(resp)
