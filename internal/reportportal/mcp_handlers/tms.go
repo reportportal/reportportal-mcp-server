@@ -167,18 +167,8 @@ func (tr *TMSResources) toolGetMilestonesByFilter() (*mcp.Tool, utils.ToolHandle
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"milestone request failed (HTTP %d)",
-							resp.StatusCode,
-						)
-					}
-					return nil, nil, fmt.Errorf(
-						"milestone request failed (HTTP %d): %s",
-						resp.StatusCode,
-						string(respBody),
-					)
+					respBody, _ := io.ReadAll(resp.Body)
+					return nil, nil, utils.HTTPError("milestone request", resp.StatusCode, respBody)
 				}
 
 				return utils.ReadResponseBody(resp)
@@ -224,15 +214,7 @@ func (tr *TMSResources) toolGetTestPlanByID() (*mcp.Tool, utils.ToolHandler[GetT
 
 				_, response, err := tr.client.TestPlanAPI.GetTestPlanById(ctx, args.ID, project).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-
-				return utils.ReadResponseBody(response)
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }
@@ -325,17 +307,11 @@ func (tr *TMSResources) toolGetTestCasesForTestPlan() (*mcp.Tool, utils.ToolHand
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"test cases for test plan request failed (HTTP %d)",
-							resp.StatusCode,
-						)
-					}
-					return nil, nil, fmt.Errorf(
-						"test cases for test plan request failed (HTTP %d): %s",
+					respBody, _ := io.ReadAll(resp.Body)
+					return nil, nil, utils.HTTPError(
+						"test cases for test plan request",
 						resp.StatusCode,
-						string(respBody),
+						respBody,
 					)
 				}
 
@@ -448,18 +424,8 @@ func (tr *TMSResources) toolGetTestFoldersByFilter() (*mcp.Tool, utils.ToolHandl
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"folder request failed (HTTP %d)",
-							resp.StatusCode,
-						)
-					}
-					return nil, nil, fmt.Errorf(
-						"folder request failed (HTTP %d): %s",
-						resp.StatusCode,
-						string(respBody),
-					)
+					respBody, _ := io.ReadAll(resp.Body)
+					return nil, nil, utils.HTTPError("folder request", resp.StatusCode, respBody)
 				}
 
 				return utils.ReadResponseBody(resp)
@@ -601,18 +567,8 @@ func (tr *TMSResources) toolGetTestCasesByFilter() (*mcp.Tool, utils.ToolHandler
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"test case request failed (HTTP %d)",
-							resp.StatusCode,
-						)
-					}
-					return nil, nil, fmt.Errorf(
-						"test case request failed (HTTP %d): %s",
-						resp.StatusCode,
-						string(respBody),
-					)
+					respBody, _ := io.ReadAll(resp.Body)
+					return nil, nil, utils.HTTPError("test case request", resp.StatusCode, respBody)
 				}
 
 				return utils.ReadResponseBody(resp)
@@ -681,14 +637,7 @@ func (tr *TMSResources) toolCreateTestFolder() (*mcp.Tool, utils.ToolHandler[Cre
 				_, response, err := tr.client.TestFolderAPI.CreateTestFolder(ctx, project).
 					ComEpamReportportalBaseCoreTmsDtoTmsTestFolderRQ(*rq).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-				return utils.ReadResponseBody(response)
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }
@@ -735,11 +684,7 @@ func (tr *TMSResources) toolDeleteTestFolder() (*mcp.Tool, utils.ToolHandler[Del
 				response, err := tr.client.TestFolderAPI.DeleteTestFolder(ctx, args.FolderID, project).
 					Execute()
 				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
+					return nil, nil, utils.APIError(err, response)
 				}
 
 				if response != nil && response.ContentLength != 0 {
@@ -1023,14 +968,7 @@ func (tr *TMSResources) toolCreateMilestone() (*mcp.Tool, utils.ToolHandler[Crea
 				_, response, err := tr.client.MilestoneAPI.CreateMilestone(ctx, project).
 					ComEpamReportportalBaseCoreTmsDtoTmsMilestoneRQ(*rq).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-				return utils.ReadResponseBody(response)
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }
@@ -1097,14 +1035,7 @@ func (tr *TMSResources) toolCreateTestPlan() (*mcp.Tool, utils.ToolHandler[Creat
 				_, response, err := tr.client.TestPlanAPI.CreateTestPlan(ctx, project).
 					ComEpamReportportalBaseCoreTmsDtoTmsTestPlanRQ(*rq).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-				return utils.ReadResponseBody(response)
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }
@@ -1329,11 +1260,7 @@ func (tr *TMSResources) toolDeleteTestCase() (*mcp.Tool, utils.ToolHandler[Delet
 				response, err := tr.client.TestCaseAPI.DeleteTestCase(ctx, project, args.TestCaseID).
 					Execute()
 				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
+					return nil, nil, utils.APIError(err, response)
 				}
 
 				if response != nil && response.ContentLength != 0 {
@@ -1502,18 +1429,8 @@ func (tr *TMSResources) toolGetManualLaunches() (*mcp.Tool, utils.ToolHandler[Ge
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"manual launches request failed (HTTP %d)",
-							resp.StatusCode,
-						)
-					}
-					return nil, nil, fmt.Errorf(
-						"manual launches request failed (HTTP %d): %s",
-						resp.StatusCode,
-						string(respBody),
-					)
+					respBody, _ := io.ReadAll(resp.Body)
+					return nil, nil, utils.HTTPError("manual launches request", resp.StatusCode, respBody)
 				}
 
 				return utils.ReadResponseBody(resp)
@@ -1639,17 +1556,11 @@ func (tr *TMSResources) toolGetManualLaunchExecutions() (*mcp.Tool, utils.ToolHa
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"manual launch executions request failed (HTTP %d)",
-							resp.StatusCode,
-						)
-					}
-					return nil, nil, fmt.Errorf(
-						"manual launch executions request failed (HTTP %d): %s",
+					respBody, _ := io.ReadAll(resp.Body)
+					return nil, nil, utils.HTTPError(
+						"manual launch executions request",
 						resp.StatusCode,
-						string(respBody),
+						respBody,
 					)
 				}
 
@@ -1706,14 +1617,7 @@ func (tr *TMSResources) toolAddTestCasesToTestPlan() (*mcp.Tool, utils.ToolHandl
 				_, response, err := tr.client.TestPlanAPI.AddTestCasesToPlan(ctx, args.TestPlanID, project).
 					ComEpamReportportalBaseCoreTmsDtoBatchBatchAddTestCasesToPlanRQ(*rq).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-				return utils.ReadResponseBody(response)
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }
@@ -1899,17 +1803,11 @@ func (tr *TMSResources) toolCreateManualLaunch() (*mcp.Tool, utils.ToolHandler[C
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"create manual launch request failed (HTTP %d)",
-							resp.StatusCode,
-						)
-					}
-					return nil, nil, fmt.Errorf(
-						"create manual launch request failed (HTTP %d): %s",
+					respBody, _ := io.ReadAll(resp.Body)
+					return nil, nil, utils.HTTPError(
+						"create manual launch request",
 						resp.StatusCode,
-						string(respBody),
+						respBody,
 					)
 				}
 
@@ -2034,17 +1932,11 @@ func (tr *TMSResources) toolAddTestCasesToManualLaunch() (*mcp.Tool, utils.ToolH
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"add test cases to manual launch request failed (HTTP %d)",
-							resp.StatusCode,
-						)
-					}
-					return nil, nil, fmt.Errorf(
-						"add test cases to manual launch request failed (HTTP %d): %s",
+					respBody, _ := io.ReadAll(resp.Body)
+					return nil, nil, utils.HTTPError(
+						"add test cases to manual launch request",
 						resp.StatusCode,
-						string(respBody),
+						respBody,
 					)
 				}
 
@@ -2248,19 +2140,15 @@ func (tr *TMSResources) toolUpdateManualLaunchExecution() (*mcp.Tool, utils.Tool
 
 				if resp.StatusCode >= 300 {
 					defer resp.Body.Close() //nolint:errcheck
-					respBody, readErr := io.ReadAll(resp.Body)
-					if readErr != nil {
-						return nil, nil, fmt.Errorf(
-							"update manual launch execution request failed (HTTP %d)%s",
-							resp.StatusCode,
-							uploadedIDsNote,
-						)
-					}
+					respBody, _ := io.ReadAll(resp.Body)
 					return nil, nil, fmt.Errorf(
-						"update manual launch execution request failed (HTTP %d)%s: %s",
-						resp.StatusCode,
+						"%w%s",
+						utils.HTTPError(
+							"update manual launch execution request",
+							resp.StatusCode,
+							respBody,
+						),
 						uploadedIDsNote,
-						string(respBody),
 					)
 				}
 
@@ -2317,14 +2205,7 @@ func (tr *TMSResources) toolDeleteTestCasesFromTestPlan() (*mcp.Tool, utils.Tool
 				_, response, err := tr.client.TestPlanAPI.RemoveTestCasesFromPlan(ctx, args.TestPlanID, project).
 					ComEpamReportportalBaseCoreTmsDtoBatchBatchRemoveTestCasesFromPlanRQ(*rq).
 					Execute()
-				if err != nil {
-					return nil, nil, fmt.Errorf(
-						"%s: %w",
-						utils.ExtractResponseError(err, response),
-						err,
-					)
-				}
-				return utils.ReadResponseBody(response)
+				return utils.ReadAPIResponse(response, err)
 			},
 		)
 }

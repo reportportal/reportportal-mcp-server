@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/reportportal/goRP/v5/pkg/openapi"
 )
 
 func ms(layout, value string) int64 {
@@ -327,11 +328,7 @@ func TestReadAPIResponse_DecodeFailureOn2xxReturnsBody(t *testing.T) {
 		StatusCode: http.StatusOK,
 		Body:       io.NopCloser(bytes.NewBufferString(body)),
 	}
-	decodeErr := errors.New(
-		"data matches more than one schema in oneOf(ComEpamReportportalBaseCoreTmsDtoTmsTestCaseRSManualScenario)",
-	)
-
-	result, _, err := ReadAPIResponse(resp, decodeErr)
+	result, _, err := ReadAPIResponse(resp, &openapi.GenericOpenAPIError{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -363,6 +360,185 @@ func TestReadAPIResponse_HTTPErrorPropagates(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "bad request") {
 		t.Fatalf("error = %q, want body detail", err.Error())
+	}
+}
+
+func TestResponseErrorReason(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "reportportal error",
+			body: `{"errorCode":40004,"message":"Launch '999' not found."}`,
+			want: "Launch '999' not found.",
+		},
+		{
+			name: "spring error",
+			body: `{"status":401,"error":"Unauthorized","message":"Full authentication is required"}`,
+			want: "Full authentication is required",
+		},
+		{
+			name: "oauth error",
+			body: `{"error":"invalid_token","error_description":"Access token expired"}`,
+			want: "Access token expired",
+		},
+		{name: "error only", body: `{"error":"Forbidden"}`, want: "Forbidden"},
+		{name: "json without reason", body: `{"errorCode":40004}`},
+		{name: "json array", body: `[1,2]`},
+		{name: "short plain text", body: " upload failed\n", want: "upload failed"},
+		{name: "html", body: "<html><body>Bad Gateway</body></html>"},
+		{name: "long plain text", body: strings.Repeat("x", maxPlainErrorBodyLen+1)},
+		{name: "empty", body: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ResponseErrorReason([]byte(tt.body)); got != tt.want {
+				t.Fatalf("ResponseErrorReason() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAPIError(t *testing.T) {
+	clientErr := &openapi.GenericOpenAPIError{}
+	resp := &http.Response{
+		StatusCode: http.StatusNotFound,
+		Body: io.NopCloser(bytes.NewBufferString(
+			`{"errorCode":40004,"message":"Launch '999' not found."}`,
+		)),
+	}
+
+	err := APIError(clientErr, resp)
+	if got, want := err.Error(), "404 Not Found: Launch '999' not found."; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+	var target *openapi.GenericOpenAPIError
+	if !errors.As(err, &target) {
+		t.Fatal("expected the client error to stay reachable via errors.As")
+	}
+
+	noBody := &http.Response{StatusCode: http.StatusBadGateway}
+	if got, want := APIError(clientErr, noBody).Error(), "502 Bad Gateway"; got != want {
+		t.Fatalf("error without body = %q, want %q", got, want)
+	}
+
+	transportErr := errors.New("connection refused")
+	if got := APIError(transportErr, nil); got != transportErr {
+		t.Fatalf("transport error = %v, want it unchanged", got)
+	}
+	if got := APIError(nil, resp); got != nil {
+		t.Fatalf("nil error = %v, want nil", got)
+	}
+}
+
+func TestHTTPError(t *testing.T) {
+	err := HTTPError("milestone request", http.StatusForbidden, []byte(`{"message":"Access denied"}`))
+	if got, want := err.Error(), "milestone request failed: 403 Forbidden: Access denied"; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+}
+
+func TestTolerateModelMismatch(t *testing.T) {
+	transportErr := errors.New("failed to read response body")
+	tests := []struct {
+		name      string
+		status    int
+		err       error
+		tolerated bool
+	}{
+		{name: "no error", status: http.StatusOK, tolerated: true},
+		{
+			name:      "decode error on 2xx",
+			status:    http.StatusOK,
+			err:       &openapi.GenericOpenAPIError{},
+			tolerated: true,
+		},
+		{name: "other error on 2xx", status: http.StatusOK, err: transportErr},
+		{name: "api error on non-2xx", status: http.StatusNotFound, err: &openapi.GenericOpenAPIError{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &http.Response{StatusCode: tt.status}
+			got := TolerateModelMismatch(resp, tt.err)
+			if tt.tolerated && got != nil {
+				t.Fatalf("unexpected error: %v", got)
+			}
+			if !tt.tolerated && got != tt.err {
+				t.Fatalf("error = %v, want %v", got, tt.err)
+			}
+		})
+	}
+
+	if err := TolerateModelMismatch(nil, transportErr); err != transportErr {
+		t.Fatalf("nil response: error = %v, want %v", err, transportErr)
+	}
+}
+
+func TestDecodeAPIResponse_IgnoresUnknownFields(t *testing.T) {
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body: io.NopCloser(bytes.NewBufferString(
+			`{"id":7,"entryType":"INTERNAL","futureField":{"nested":true}}`,
+		)),
+	}
+	var got struct {
+		ID int64 `json:"id"`
+	}
+	if err := DecodeAPIResponse(resp, &openapi.GenericOpenAPIError{}, &got); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.ID != 7 {
+		t.Fatalf("id = %d, want 7", got.ID)
+	}
+}
+
+func TestReadAPIMessage(t *testing.T) {
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(bytes.NewBufferString(`{"message":"done","futureField":1}`)),
+	}
+	result, _, err := ReadAPIMessage(resp, &openapi.GenericOpenAPIError{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("expected TextContent, got %T", result.Content[0])
+	}
+	if text.Text != "done" {
+		t.Fatalf("message = %q, want %q", text.Text, "done")
+	}
+}
+
+func TestFirstPageElement(t *testing.T) {
+	first := `{"id":1,"futureField":"value"}`
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body: io.NopCloser(bytes.NewBufferString(
+			`{"content":[` + first + `,{"id":2}],"page":{"futurePageField":true}}`,
+		)),
+	}
+	got, found, err := FirstPageElement(resp, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !found {
+		t.Fatal("expected first element to be found")
+	}
+	if string(got) != first {
+		t.Fatalf("first element = %s, want %s", got, first)
+	}
+
+	empty := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(bytes.NewBufferString(`{"content":[]}`)),
+	}
+	if _, found, err := FirstPageElement(empty, nil); err != nil || found {
+		t.Fatalf("empty page: found = %v, err = %v; want false, nil", found, err)
 	}
 }
 
